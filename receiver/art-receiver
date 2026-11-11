@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Joint Remote receiver for this desktop: your other devices see what's playing here and press play/pause/next/previous.
+"""Joint Remote receiver for this desktop: your other devices see what's playing here and use it as a remote target.
 
   art-receiver             serve on port 8733 (autostart)
   art-receiver --selftest  quick checks, no network
@@ -8,17 +8,26 @@ Same protocol as Joint Remote's Receiver.kt / Auth.kt on Android:
   POST /pair/start   shows a 6-digit code on this screen (a notification)
   POST /pair/finish  {id, name, kind, code} -> {id, name, kind, secret}; the code works once, for a minute, 3 tries
   POST /cmd          signed: {type: now} -> {app, title, artist, state, position, duration, updatedAt, art}
-                             {type: key, key: play_pause | next | previous}
+                             {type: key, key: play_pause | next | previous (MPRIS) | up | down | left | right | center |
+                                              back | home | volume_up | volume_down | mute}
+                             {type: text, text} typed into the window that has focus
+                             {type: link, url}  opened in the default browser
 The player is the MPRIS one that's playing, else the first. Identity and paired devices are shared with art-panel
 (~/.config/art-desktop/joint-remote.json, 600), so other devices see this desktop once, whichever side paired.
 """
-import base64, hashlib, hmac, json, os, secrets, socket, sys, threading, time, urllib.request
+import base64, hashlib, hmac, json, os, secrets, socket, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = 8733
 STORE = os.path.expanduser("~/.config/art-desktop/joint-remote.json")  # art-panel's JR_STORE
 SKEW_MS = 30_000
 KEYS = {"play_pause": "PlayPause", "next": "Next", "previous": "Previous"}
+# the other keys, on the X desktop (xdotool / wmctrl) and PipeWire (wpctl); back = the browser's Back, as on the PC and Mac
+XKEYS = {"up": "Up", "down": "Down", "left": "Left", "right": "Right", "center": "Return", "back": "XF86Back"}
+SINK = "@DEFAULT_AUDIO_SINK@"
+DESK = {"home": ["wmctrl", "-k", "on"],  # show the desktop
+        "volume_up": ["wpctl", "set-volume", "-l", "1.0", SINK, "5%+"], "volume_down": ["wpctl", "set-volume", SINK, "5%-"],
+        "mute": ["wpctl", "set-mute", SINK, "toggle"]}
 lock = threading.Lock()
 pairing = {"code": None, "until": 0.0, "tries": 0}
 seen = {}  # nonce -> ms, so a signed request can't be sent twice
@@ -115,7 +124,16 @@ def now_playing():
             "updatedAt": int(time.time() * 1000), "art": art(md.get("mpris:artUrl"))}
 
 
+def run(argv):
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+    return (200, {"ok": True}) if r.returncode == 0 else (500, {"error": (r.stderr or r.stdout).strip() or f"{argv[0]} failed"})
+
+
 def press(key):
+    if key in XKEYS:
+        return run(["xdotool", "key", "--clearmodifiers", XKEYS[key]])
+    if key in DESK:
+        return run(DESK[key])
     b = bus()
     name, _ = player(b)
     if not name:
@@ -178,9 +196,17 @@ def command(j):
         except Exception as e:
             return 503, {"error": f"can't read what's playing: {e}"}
     if t == "key":
-        if j.get("key") not in KEYS:
+        if j.get("key") not in {**KEYS, **XKEYS, **DESK}:
             return 501, {"error": f"this device can't press {j.get('key')}"}
         return press(j["key"])
+    if t == "text":
+        return run(["xdotool", "type", "--clearmodifiers", "--delay", "8", "--", str(j.get("text", ""))])
+    if t == "link":
+        url = str(j.get("url", ""))
+        if not url.startswith(("http://", "https://")):
+            return 400, {"error": "only web links"}
+        subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return 200, {"ok": True}
     return 400, {"error": "unknown command"}
 
 
@@ -234,7 +260,8 @@ def selftest():
     assert not verify(k, "POST", "/cmd", 1000, "abcdefgh", "{}", s, 1000 + SKEW_MS + 1)  # stale
     assert verify(k, "POST", "/cmd", 1000, "abcdefgh", "{}", s, 1000)
     assert not verify(k, "POST", "/cmd", 1000, "abcdefgh", "{}", s, 1000)  # replayed
-    assert command({"type": "key", "key": "home"})[0] == 501 and command({"type": "x"})[0] == 400
+    assert command({"type": "key", "key": "recents"})[0] == 501 and command({"type": "x"})[0] == 400
+    assert command({"type": "link", "url": "file:///etc/passwd"})[0] == 400
     pairing.update(code="123456", until=time.monotonic() + 60, tries=0)
     assert pair_finish({"id": "a", "code": "000000"}, "h")[0] == 403
     assert pair_finish({"id": "a", "code": "000001"}, "h")[0] == 403
