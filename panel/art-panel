@@ -39,31 +39,50 @@ PANEL_CONF = os.path.expanduser("~/.config/art-desktop/panel.ini")
 JR_PORT = 8733
 FLIP = os.path.join(os.path.dirname(os.path.realpath(__file__)), "art-flipclock")
 WIDTH = 360
+CONF = os.path.expanduser("~/.config/art-desktop/config.ini")
+FALLBACK_ACCENT = "#E8650A"
+
+
+def read_accent(path=CONF):
+    """The accent colour: [look] accent = #RRGGBB in config.ini (shared with art-flipclock), else the orange."""
+    c = configparser.ConfigParser()
+    try:
+        c.read(path)
+    except configparser.Error:
+        return FALLBACK_ACCENT
+    v = c.get("look", "accent", fallback="").strip()
+    return v if re.fullmatch(r"#[0-9A-Fa-f]{6}", v) else FALLBACK_ACCENT
+
+
+def accent_css(accent=None):
+    return b"@define-color accent " + (accent or read_accent()).encode() + b";\n" + CSS
+
+
 CSS = b"""
 .art-panel { background-color: transparent; }
 .art-card { background: none; padding: 6px 4px; }  /* no card: everything floats on the wallpaper */
-.art-tab { background-color: rgba(232, 101, 10, 0.75); border-radius: 6px 0 0 6px; }
-.art-big { font-size: 34px; font-weight: 500; color: #e8650a; }
+.art-tab { background-color: alpha(@accent, 0.75); border-radius: 6px 0 0 6px; }
+.art-big { font-size: 34px; font-weight: 500; color: @accent; }
 .art-title { font-size: 17px; font-weight: 500; color: #f2f2f2; }
 .art-muted { color: #9e9e9e; }
 .art-round { border-radius: 999px; min-width: 64px; min-height: 64px; background: #1c1c1e; border: none; box-shadow: none; }
-.art-round:active, .art-round:checked { background: #e8650a; }
+.art-round:active, .art-round:checked { background: @accent; }
 .art-ok { min-width: 84px; min-height: 84px; }
 .art-nav button { border: none; background: none; box-shadow: none; color: #9e9e9e; padding: 10px 18px; }
-.art-nav button:checked { color: #e8650a; }
+.art-nav button:checked { color: @accent; }
 .art-chip { border-radius: 999px; padding: 6px 14px; background: #1c1c1e; border: none; box-shadow: none; color: #c9cbd3; }
-.art-chip:checked { background: #e8650a; color: #050505; }
+.art-chip:checked { background: @accent; color: #050505; }
 .art-key { border-radius: 12px; min-height: 52px; background: #1c1c1e; border: none; box-shadow: none; }
-.art-key:active { background: #e8650a; color: #050505; }
+.art-key:active { background: @accent; color: #050505; }
 .art-pin { background: none; border: none; box-shadow: none; color: #9e9e9e; }
-.art-pin:checked { color: #e8650a; }
+.art-pin:checked { color: @accent; }
 .art-dpad { background: #1c1c1e; border-radius: 999px; }
 .art-arrow { background: transparent; border: none; box-shadow: none; border-radius: 999px; }
-.art-arrow:active { background: rgba(232, 101, 10, 0.35); }
+.art-arrow:active { background: alpha(@accent, 0.35); }
 .art-ring { background: #1c1c1e; border: none; box-shadow: none; border-radius: 999px; padding: 0; }
-.art-ring:active { background: #e8650a; }
-.art-okring { background: #2c2c2e; border: 2px solid #e8650a; box-shadow: none; border-radius: 999px; color: #ffffff; font-size: 18px; }
-.art-okring:active { background: #e8650a; }
+.art-ring:active { background: @accent; }
+.art-okring { background: #2c2c2e; border: 2px solid @accent; box-shadow: none; border-radius: 999px; color: #ffffff; font-size: 18px; }
+.art-okring:active { background: @accent; }
 """
 
 # Android TV key names for HA's remote.send_command (androidtv_remote integration)
@@ -207,6 +226,16 @@ def selftest():
     # same HMAC as Joint Remote's Auth.sign: base64(HmacSHA256(secret, "method\npath\ntime\nnonce\nbody"))
     sig = jr_sign(b"k" * 32, "POST", "/cmd", 1, "abcdefgh", "{}")
     assert sig == base64.b64encode(hmac.new(b"k" * 32, b"POST\n/cmd\n1\nabcdefgh\n{}", hashlib.sha256).digest()).decode()
+    assert accent_css("#112233").startswith(b"@define-color accent #112233;") and b"@accent" in CSS and b"232, 101" not in CSS
+    import tempfile
+    c = os.path.join(tempfile.mkdtemp(), "config.ini")
+    assert read_accent(c) == FALLBACK_ACCENT
+    with open(c, "w") as f:
+        f.write("[look]\naccent = #1E90FF\n")
+    assert read_accent(c) == "#1E90FF"
+    with open(c, "w") as f:
+        f.write("[look]\naccent = blue\n")
+    assert read_accent(c) == FALLBACK_ACCENT
     print("selftest ok")
 
 
@@ -217,7 +246,8 @@ def run(open_now):
     from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
 
     prov = Gtk.CssProvider()
-    prov.load_from_data(CSS)
+    look = {"accent": read_accent()}
+    prov.load_from_data(accent_css(look["accent"]))
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     ha = HA()
     fl = flip()
@@ -801,6 +831,15 @@ def run(open_now):
     tab.add(tb)
     tab.set_app_paintable(True)
     tab.show_all()
+
+    def monitors_changed(*_):
+        """A screen plugged in or out moves the primary one: follow it, flush right."""
+        g = scr.get_display().get_primary_monitor().get_geometry()
+        geo.x, geo.y, geo.width, geo.height = g.x, g.y, g.width, g.height
+        panel.set_size_request(WIDTH, geo.height)
+        panel.move(geo.x + geo.width - panel.get_size()[0], geo.y)
+        tab.move(geo.x + geo.width - 14, geo.y + (geo.height - 110) // 2)
+    scr.connect("monitors-changed", monitors_changed)
     showing = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "art-flipclock.showing")
 
     def clock_watch():
@@ -812,6 +851,14 @@ def run(open_now):
             tab.show_all()
         return True
     GLib.timeout_add_seconds(1, clock_watch)
+
+    def accent_watch():  # a new [look] accent in config.ini restyles the panel
+        a = read_accent()
+        if a != look["accent"]:
+            look["accent"] = a
+            prov.load_from_data(accent_css(a))
+        return True
+    GLib.timeout_add_seconds(30, accent_watch)
     pc = configparser.ConfigParser()
     pc.read(PANEL_CONF)
     if open_now or pc.getboolean("panel", "pinned", fallback=False):

@@ -30,6 +30,8 @@ Both options are optional. You need `cinnamon`, `python3-gi`, `gir1.2-gtk-3.0`, 
 
 - Show the clock now: `art-flipclock` (also in the menu as *Flip clock*)
 - Change the weather city: `art-flipclock --city "Madrid"`
+- Change the accent colour of the panel and the clock: add `[look]` with `accent = #1E90FF` to
+  `~/.config/art-desktop/config.ini` (the panel picks it up within 30 seconds; orange `#E8650A` when unset)
 
 ## Home Assistant (optional)
 
@@ -49,7 +51,7 @@ The token stays in that file only. The panel polls HA every 10 s, and only while
 ## Joint Remote receiver
 
 `art-receiver` (autostarted) answers Joint Remote devices on port 8733: they see what's playing here (any MPRIS
-player) and press play/pause, next and previous. A device pairs once with a 6-digit code shown as a notification;
+player, shown by its own name) and press play/pause, play, pause, stop, next and previous. A device pairs once with a 6-digit code shown as a notification;
 paired devices are kept in `~/.config/art-desktop/receiver.json` (mode 600). Check it with `art-receiver --selftest`.
 
 ## Uninstall

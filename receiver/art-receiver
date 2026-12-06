@@ -8,7 +8,7 @@ Same protocol as Joint Remote's Receiver.kt / Auth.kt on Android:
   POST /pair/start   shows a 6-digit code on this screen (a notification)
   POST /pair/finish  {id, name, kind, code} -> {id, name, kind, secret}; the code works once, for a minute, 3 tries
   POST /cmd          signed: {type: now} -> {app, title, artist, state, position, duration, updatedAt, art}
-                             {type: key, key: play_pause | next | previous (MPRIS) | up | down | left | right | center |
+                             {type: key, key: play_pause | play | pause | stop | next | previous (MPRIS) | up | down | left | right | center |
                                               back | home | volume_up | volume_down | mute}
                              {type: text, text} typed into the window that has focus
                              {type: link, url}  opened in the default browser
@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PORT = 8733
 STORE = os.path.expanduser("~/.config/art-desktop/joint-remote.json")  # art-panel's JR_STORE
 SKEW_MS = 30_000
-KEYS = {"play_pause": "PlayPause", "next": "Next", "previous": "Previous"}
+KEYS = {"play_pause": "PlayPause", "play": "Play", "pause": "Pause", "stop": "Stop", "next": "Next", "previous": "Previous"}
 # the other keys, on the X desktop (xdotool / wmctrl) and PipeWire (wpctl); back = the browser's Back, as on the PC and Mac
 XKEYS = {"up": "Up", "down": "Down", "left": "Left", "right": "Right", "center": "Return", "back": "XF86Back"}
 SINK = "@DEFAULT_AUDIO_SINK@"
@@ -111,8 +111,18 @@ def art(url):
     return art_cache[url]
 
 
+def identity(b, name):
+    from gi.repository import GLib
+    try:
+        return b.call_sync(name, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Get",
+                           GLib.Variant("(ss)", ("org.mpris.MediaPlayer2", "Identity")), None, 0, 2000, None).unpack()[0]
+    except Exception:
+        return None
+
+
 def now_playing():
-    name, p = player(bus())
+    b = bus()
+    name, p = player(b)
     if not name:
         return {"state": "none"}
     md = p.get("Metadata", {})
@@ -121,7 +131,8 @@ def now_playing():
             "title": md.get("xesam:title"), "artist": ", ".join(artist) if isinstance(artist, list) else artist,
             "state": {"Playing": "playing", "Paused": "paused", "Stopped": "stopped"}.get(p.get("PlaybackStatus"), "none"),
             "position": int(p.get("Position", 0)) // 1_000_000, "duration": int(md.get("mpris:length", 0)) // 1_000_000,
-            "updatedAt": int(time.time() * 1000), "art": art(md.get("mpris:artUrl"))}
+            "updatedAt": int(time.time() * 1000), "art": art(md.get("mpris:artUrl")),
+            "appLabel": identity(b, name) or name.split(".")[3]}  # the player's own name (MPRIS Identity)
 
 
 def run(argv):
@@ -269,6 +280,7 @@ def selftest():
     peers = {"1.1.1.1": {"id": "a"}, "2.2.2.2": {}}
     assert peer_for(peers, "a", "9.9.9.9") is peers["1.1.1.1"] and peer_for(peers, "b", "2.2.2.2") is peers["2.2.2.2"]
     assert peer_for(peers, "b", "9.9.9.9") is None
+    assert {"play", "pause", "stop"} <= set(KEYS)
     print("selftest ok")
 
 

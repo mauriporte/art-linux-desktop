@@ -8,7 +8,7 @@
   art-flipclock --drift on|off   slow drift against burn-in, or stay centred (default)
   art-flipclock --selftest    quick checks, no window
 """
-import configparser, ctypes, ctypes.util, json, locale, math, os, subprocess, sys, threading, time
+import configparser, ctypes, ctypes.util, json, locale, math, os, re, subprocess, sys, threading, time
 import urllib.parse, urllib.request
 
 CONF = os.path.expanduser("~/.config/art-desktop/config.ini")
@@ -105,6 +105,11 @@ def selftest():
             dx, dy = drift(t, w, h, bw, bh)
             assert 0 <= (w - bw) / 2 + dx and (w - bw) / 2 + dx + bw <= w
             assert 0 <= (h - bh) / 2 + dy and (h - bh) / 2 + dy + bh <= h
+    c = configparser.ConfigParser()
+    c.read_string("[look]\naccent = #1E90FF\n")
+    assert read_accent(c) == "#1E90FF" and read_accent(configparser.ConfigParser()) == "#E8650A"
+    c.read_string("[look]\naccent = blue\n")
+    assert read_accent(c) == "#E8650A"
     print("selftest ok")
 
 
@@ -172,7 +177,15 @@ def daemon():
 
 
 # ---------------------------------------------------------------- the clock window
+def read_accent(c):
+    """[look] accent = #RRGGBB in the config (shared with art-panel), else the orange."""
+    v = c.get("look", "accent", fallback="").strip()
+    return v if re.fullmatch(r"#[0-9A-Fa-f]{6}", v) else "#E8650A"
+
+
 def run_clock():
+    global ACCENT  # read each time the clock opens
+    ACCENT = read_accent(load_conf())
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
